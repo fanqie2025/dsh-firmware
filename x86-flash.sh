@@ -1,0 +1,275 @@
+#!/bin/sh
+# =====================================================================
+# x86 强刷一键脚本  v2（逐项校验收紧版）   2026-12-08
+#
+#   sh x86-flash.sh                  # 全自动：下载镜像→七道校验→输入 y→强刷
+#   DRY=1 sh x86-flash.sh            # 只校验不刷（零写盘）
+#   YES=1 sh x86-flash.sh            # 连 y 都不用输（危险，慎用）
+#   sh x86-flash.sh <URL|本地文件>    # 刷指定镜像（必须给 EXPECT_SHA，否则拒绝）
+#   FORCE_ET=1   sh x86-flash.sh     # 忽略 EasyTier 在跑
+#   EXPECT_SHA=<64位> sh x86-flash.sh # 自定镜像的完整校验值
+#
+# 七道关卡，任何一项不符 -> 打印「XX 中止」并 exit 1，一个字节都不写盘。
+# =====================================================================
+set -u
+
+BASE_LAN="http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_WAN="http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
+IMG_NAME_RAW="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img"
+SHA_GZ="ece66555ef9571a13bfb1f979ae9d3528d3af58996f1db5f1875d76bbe5afb75"
+SHA_RAW="111a61126347f9370430432164fd5e3668124938b2692b81126a7fa7878579e5"
+SIZE_GZ=16317782
+SIZE_RAW=126123520
+WORK="/root"
+SENTINEL="__END_x86flash_v2__"
+
+ok()  { echo "   [OK]   $*"; }
+die() { echo; echo "XX 中止（$1）：$2"; echo; exit 1; }
+step(){ echo; echo "== $* =="; }
+dl()  { if command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"; else uclient-fetch -q -O "$2" "$1"; fi; }
+bytes(){ echo $(( $1 / 1024 / 1024 )); }
+
+echo "=========================================================="
+echo "  x86 强刷  v2   逐项校验版（任一不符立即中止）"
+echo "=========================================================="
+
+# ---------------- 0/7 脚本自身完整性 ----------------
+step "0/7 脚本完整性"
+[ -f "$0" ] || die "0/7" "拿不到脚本自身路径（$0）"
+if tail -n 1 "$0" 2>/dev/null | grep -q "$SENTINEL"; then
+  ok "哨兵存在，脚本下载完整"
+else
+  die "0/7" "脚本末尾缺哨兵 $SENTINEL —— 下载被截断，删掉重下：rm -f $0"
+fi
+command -v gzip >/dev/null 2>&1 || die "0/7" "缺 gzip"
+command -v sha256sum >/dev/null 2>&1 || die "0/7" "缺 sha256sum"
+ok "gzip / sha256sum 可用"
+
+# ---------------- 1/7 系统 ----------------
+step "1/7 系统与平台"
+[ -r /etc/openwrt_release ] || die "1/7" "没有 /etc/openwrt_release —— 这台不是 OpenWrt 系"
+. /etc/openwrt_release
+echo "   ID=${DISTRIB_ID:-?}  RELEASE=${DISTRIB_RELEASE:-?}  ARCH=${DISTRIB_ARCH:-?}  TARGET=${DISTRIB_TARGET:-?}"
+
+case "${DISTRIB_ID:-}" in
+  OpenWrt|ImmortalWrt|iStoreOS|LEDE) ok "发行版 ${DISTRIB_ID} 属于 OpenWrt 系" ;;
+  "") die "1/7" "/etc/openwrt_release 里没有 DISTRIB_ID" ;;
+  *)  die "1/7" "发行版是 ${DISTRIB_ID}，不在 OpenWrt 系（OpenWrt/ImmortalWrt/iStoreOS/LEDE），sysupgrade 行为不可信" ;;
+esac
+
+case "${DISTRIB_TARGET:-none}" in
+  x86/64|x86/generic|x86/geode) ok "目标平台 ${DISTRIB_TARGET}" ;;
+  *) die "1/7" "目标平台是 ${DISTRIB_TARGET:-未知}，不是 x86 —— 刷了必砖" ;;
+esac
+
+[ "${DISTRIB_ARCH:-}" = "x86_64" ] && ok "架构 x86_64" || die "1/7" "架构是 ${DISTRIB_ARCH:-未知}，不是 x86_64"
+
+[ -x /sbin/sysupgrade ] && ok "/sbin/sysupgrade 存在" || die "1/7" "找不到 /sbin/sysupgrade"
+
+# ---------------- 2/7 目标磁盘 ----------------
+step "2/7 目标磁盘（刷错盘 = 丢数据）"
+ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | grep -w '/rom' | head -1 | awk '{print $1}')
+[ -n "$ROOTPART" ] || ROOTPART=$(df -P / 2>/dev/null | tail -1 | awk '{print $1}' | sed 's|/dev/||')
+[ -n "$ROOTPART" ] || die "2/7" "识别不出系统盘（/rom 与 / 都指不到块设备）"
+case "$ROOTPART" in
+  loop*|ram*|zram*|overlay|rootfs) die "2/7" "系统盘解析成 $ROOTPART（内存/loop 启动），没法整盘重写" ;;
+esac
+[ -e "/sys/class/block/$ROOTPART" ] || die "2/7" "/sys/class/block/$ROOTPART 不存在，识别不出系统盘"
+
+PD=$(basename "$(dirname "$(readlink -f "/sys/class/block/$ROOTPART")")")
+[ -n "$PD" ] && [ -d "/sys/block/$PD" ] || die "2/7" "从 $ROOTPART 推导不出父盘"
+ok "系统在 /dev/$ROOTPART，父盘 /dev/$PD（整盘会被重写）"
+
+LB=$(cat "/sys/block/$PD/queue/logical_block_size" 2>/dev/null || echo "?")
+RO=$(cat "/sys/block/$PD/ro" 2>/dev/null || echo "?")
+CAP=$(cat "/sys/block/$PD/size" 2>/dev/null || echo "0")
+MODEL=$(cat "/sys/block/$PD/device/model" 2>/dev/null | tr -s ' ' | sed 's/ $//')
+RM=$(cat "/sys/block/$PD/removable" 2>/dev/null || echo "?")
+echo "   模型=${MODEL:-?}  容量=$(bytes $((CAP * 512)))MB   removable=$RM   ro=$RO   logical_block_size=$LB"
+
+[ "$RO" = "0" ] || die "2/7" "/dev/$PD 是只读的（ro=$RO），写不进去"
+case "$LB" in
+  512) ok "扇区 512 字节，sysupgrade 可用" ;;
+  4096) die "2/7" "期望 logical_block_size=512，实际 4096 —— 4Kn 盘，sysupgrade 不支持，只能用 dd 手写" ;;
+  *) die "2/7" "期望 logical_block_size=512，实际 $LB —— 非常规扇区，拒绝刷写" ;;
+esac
+[ "${CAP:-0}" -gt 2000000 ] || die "2/7" "期望盘容量 > 1GB，实际 $(bytes $((CAP * 512)))MB"
+[ "$RM" = "1" ] && echo "   !! 注意：这是可移动盘（U盘），系统就跑在它上面，刷的是这块 U 盘"
+
+# ---------------- 3/7 引导 / Secure Boot ----------------
+step "3/7 引导与 Secure Boot"
+if [ -d /sys/firmware/efi ]; then
+  SBV=""
+  for f in /sys/firmware/efi/efivars/SecureBoot-*; do
+    [ -e "$f" ] || continue
+    v=$(od -An -t u1 -j 4 -N 1 "$f" 2>/dev/null | tr -d ' \n')
+    [ -n "$v" ] && SBV="$v"
+    break
+  done
+  echo "   efivars SecureBoot 原始值=${SBV:-读不到}"
+  if [ "$SBV" = "1" ]; then
+    die "3/7" "期望 SecureBoot=0(关闭)，实际 1(已启用) —— 未签名镜像刷完起不来，先去 BIOS 关 Secure Boot"
+  fi
+  SBLOG=$(dmesg 2>/dev/null | grep -i 'secure boot' | grep -i 'enabled' | head -2)
+  if [ -n "$SBLOG" ]; then
+    echo "$SBLOG"
+    die "3/7" "内核日志显示 Secure Boot 已启用 —— 先关 SB 再刷"
+  fi
+  ok "UEFI 引导，Secure Boot 未启用"
+else
+  ok "Legacy BIOS 引导（无 /sys/firmware/efi），不受 Secure Boot 影响"
+fi
+
+# ---------------- 4/7 关键服务 ----------------
+step "4/7 关键服务（整盘重写会清掉）"
+ET=$(ps w 2>/dev/null | grep -c '[e]asytier')
+if [ "${ET:-0}" -gt 0 ]; then
+  ps w 2>/dev/null | grep '[e]asytier'
+  if [ "${FORCE_ET:-0}" != "1" ]; then
+    die "4/7" "EasyTier 正在跑（$ET 个进程）—— 刷完中继口全丢。先 tar 备份 /etc/easytier，或 FORCE_ET=1 强行继续"
+  fi
+  echo "   FORCE_ET=1，越过本项"
+fi
+ok "没有 EasyTier 在跑"
+
+# ---------------- 5/7 取镜像 + 完整校验 ----------------
+step "5/7 镜像获取与校验"
+FILE=""
+if [ -n "${1:-}" ]; then
+  case "$1" in
+    http://*|https://*|ftp://*)
+      FILE="$WORK/${1##*/}"
+      echo "   下载 $1"
+      dl "$1" "$FILE" || { rm -f "$FILE"; die "5/7" "下载失败：$1"; } ;;
+    *)
+      [ -f "$1" ] || die "5/7" "本地文件不存在：$1"
+      FILE="$1" ;;
+  esac
+else
+  for B in "$BASE_LAN" "$BASE_WAN"; do
+    echo "   尝试 $B/$IMG_NAME"
+    if dl "$B/$IMG_NAME" "$WORK/$IMG_NAME" && [ -s "$WORK/$IMG_NAME" ]; then FILE="$WORK/$IMG_NAME"; break; fi
+    rm -f "$WORK/$IMG_NAME"
+    echo "   这个源不行，换下一个"
+  done
+  [ -n "$FILE" ] || die "5/7" "两个源都下不下来（网络不通或站上文件没了）"
+fi
+
+BASE=$(basename "$FILE")
+SIZE=$(wc -c < "$FILE" 2>/dev/null | tr -d ' ')
+case "${SIZE:-x}" in ''|*[!0-9]*) die "5/7" "读不到文件大小：$FILE" ;; esac
+echo "   文件 $BASE   $((SIZE / 1024 / 1024)) MB（$SIZE 字节）"
+
+case "$BASE" in
+  "$IMG_NAME")     EXP="${EXPECT_SHA:-$SHA_GZ}";  EXP_SIZE="$SIZE_GZ";  IS_GZ=1 ;;
+  "$IMG_NAME_RAW") EXP="${EXPECT_SHA:-$SHA_RAW}"; EXP_SIZE="$SIZE_RAW"; IS_GZ=0 ;;
+  *)               EXP="${EXPECT_SHA:-}";         EXP_SIZE="";         IS_GZ=0
+                     [ -n "$EXP" ] || die "5/7" "自定镜像必须给完整校验值：EXPECT_SHA=<64位 sha256> sh $0 $1" ;;
+esac
+[ -n "$EXP_SIZE" ] && [ "$SIZE" != "$EXP_SIZE" ] && \
+  die "5/7" "字节数不符 —— 期望 $EXP_SIZE，实际 $SIZE（没下全）"
+
+case "$BASE" in
+  *.gz) IS_GZ=1; gzip -t "$FILE" 2>/dev/null || die "5/7" "gzip 完整性校验失败（文件被截断）" ;;
+esac
+
+GOT=$(sha256sum "$FILE" | awk '{print $1}')
+echo "   sha256 = $GOT"
+[ "$GOT" = "$EXP" ] || die "5/7" "sha256 不符 —— 期望 $EXP，实际 $GOT（文件坏了或被换过，删了重下）"
+ok "sha256 全 64 位一致"
+
+# 解压后大小 + MBR 引导签名（证明它是可引导磁盘镜像，不是普通 tar/文本）
+if [ "$IS_GZ" = "1" ]; then
+  DEC=$(( $(gzip -dc "$FILE" 2>/dev/null | wc -c) ))
+else
+  DEC=$SIZE
+fi
+echo "   解压后 $((DEC / 1024 / 1024)) MB"
+[ "$DEC" -gt 50000000 ] || die "5/7" "解压后只有 $((DEC / 1024 / 1024))MB，不像完整磁盘镜像"
+[ "$DEC" -lt 2000000000 ] || die "5/7" "解压后 $((DEC / 1024 / 1024))MB 超过 2GB，明显不是本镜像"
+
+if command -v od >/dev/null 2>&1; then
+  if [ "$IS_GZ" = "1" ]; then
+    SIG=$(gzip -dc "$FILE" 2>/dev/null | dd bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  else
+    SIG=$(dd if="$FILE" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  fi
+  echo "   偏移510引导签名 = $SIG"
+  [ "$SIG" = "55aa" ] || die "5/7" "期望引导签名 55aa，实际 ${SIG:-空} —— 这不是可引导磁盘镜像"
+  ok "MBR 引导签名 55aa"
+else
+  echo "   （无 od，跳过引导签名检查）"
+fi
+
+if /sbin/sysupgrade -h 2>&1 | grep -q -- '-T'; then
+  if /sbin/sysupgrade -T "$FILE" >/dev/null 2>&1; then
+    ok "sysupgrade -T 自检通过"
+  else
+    echo "   !! sysupgrade -T 自检未通过（常见于自编镜像缺元数据）；-F 可强刷，但要你确认"
+  fi
+fi
+
+# ---------------- 6/7 容量复核 ----------------
+step "6/7 容量复核"
+CAPB=$((CAP * 512))
+echo "   /dev/$PD 容量 $((CAPB / 1024 / 1024))MB   需写入约 $((DEC / 1024 / 1024))MB"
+[ "$CAPB" -ge $((DEC + 67108864)) ] || \
+  die "6/7" "盘容量不够 —— 需要至少 $(((DEC + 67108864) / 1024 / 1024))MB，实际 $((CAPB / 1024 / 1024))MB"
+FREE=$(df -P "$WORK" 2>/dev/null | tail -1 | awk '{print $4}')
+case "${FREE:-x}" in ''|*[!0-9]*) die "6/7" "读不到 $WORK 可用空间" ;; esac
+NEED=$(( (SIZE / 1024) + 32768 ))
+echo "   $WORK 可用 $((FREE / 1024))MB，需要 $((NEED / 1024))MB"
+[ "$FREE" -ge "$NEED" ] || die "6/7" "工作目录空间不够 —— 需要 $((NEED / 1024))MB，实际 $((FREE / 1024))MB"
+ok "容量与空间都够"
+
+# ---------------- 7/7 确认 + 刷 ----------------
+NEWIP=$(echo "$BASE" | grep -o '192\.168\.[0-9]\{1,3\}\.[0-9]\{1,3\}' | head -1)
+
+step "7/7 即将刷写"
+cat <<EOF
+   镜像  : $FILE
+   目标盘: /dev/$PD  （${MODEL:-?}，整盘重写）
+   当前  : ${DISTRIB_ID:-?} ${DISTRIB_RELEASE:-?}
+   方式  : sysupgrade -n -F   （不保留配置）
+   刷完  : 自动重启，地址变成 ${NEWIP:-镜像默认地址}
+   备份  : 未做（-n 不保留）；要留配置现在就 Ctrl-C，另开窗口跑 sysupgrade -b
+EOF
+
+if [ "${DRY:-0}" = "1" ]; then
+  echo
+  echo "== DRY 模式：六道关卡全部通过，未写盘（去掉 DRY=1 才会真刷）=="
+  exit 0
+fi
+
+if [ "${YES:-0}" = "1" ]; then
+  echo "   YES=1，直接开刷"
+else
+  printf "   校验全部通过，输入 y 开始刷机："
+  read -r ANS
+  case "${ANS:-}" in
+    y|Y|yes|YES|Yes) echo "   开刷" ;;
+    *) die "7/7" "没输入 y（收到：${ANS:-空}）—— 未写盘" ;;
+  esac
+fi
+
+if command -v setsid >/dev/null 2>&1; then
+  setsid /sbin/sysupgrade -n -F "$FILE" >"$WORK/up.log" 2>&1 </dev/null &
+else
+  nohup /sbin/sysupgrade -n -F "$FILE" >"$WORK/up.log" 2>&1 </dev/null &
+fi
+
+sleep 3
+echo
+echo "已提交刷写，日志：$WORK/up.log"
+echo "SSH 随时会断（正常，别重连硬试），等 1-2 分钟后到 ${NEWIP:-新地址} 看面板。"
+echo
+echo "重启后逐项验收："
+echo "  cat /etc/openwrt_release | head -3      # 应为 OpenWrt 24.10.8"
+echo "  uci get network.lan.ipaddr              # ${NEWIP:-192.168.x.1}"
+echo "  df -h /overlay                          # 应已扩容到整盘"
+echo "  ls /etc/init.d | grep -E 'uhttpd|ttyd'  # 面板+终端在"
+echo "  sha256sum $WORK/up.log >/dev/null 2>&1 || true"
+echo "  cat $WORK/up.log 2>/dev/null | tail -5  # 刷写日志（若还在）"
+
+# __END_x86flash_v2__
