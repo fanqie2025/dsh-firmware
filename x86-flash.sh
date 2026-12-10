@@ -13,11 +13,13 @@
 # =====================================================================
 set -u
 
-# 首选：GitHub 仓 + 国内加速（速度快、不依赖我们家宽的线路质量）
-# 备选：NAS 内网 / 公网下载站（老链路，慢但自己人用只要有一个能连上就行）
+# 源顺序：GitHub 加速（快）→ jsDelivr（国内大多能连）→ 公网下载站（慢但国内一定连得上）→ NAS 内网 → ghproxy
+# 顾客那边连不上 GitHub 时会自动落到后面的源；每个源连不上 20 秒就换，不会卡死
 BASE_GH="https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
-BASE_LAN="http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_CDN="https://cdn.jsdelivr.net/gh/fanqie2025/dsh-firmware@master"
 BASE_WAN="http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_LAN="http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_GH2="https://ghproxy.net/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
 IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
 IMG_NAME_RAW="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img"
 SHA_GZ="ece66555ef9571a13bfb1f979ae9d3528d3af58996f1db5f1875d76bbe5afb75"
@@ -30,7 +32,7 @@ SENTINEL="__END_x86flash_v2__"
 ok()  { echo "   [OK]   $*"; }
 die() { echo; echo "XX 中止（$1）：$2"; echo; exit 1; }
 step(){ echo; echo "== $* =="; }
-dl()  { if command -v wget >/dev/null 2>&1; then wget -q -O "$2" "$1"; else uclient-fetch -q -O "$2" "$1"; fi; }
+dl()  { if command -v wget >/dev/null 2>&1; then wget -q -T 20 -t 1 -O "$2" "$1"; else uclient-fetch -q -T 20 -O "$2" "$1"; fi; }
 bytes(){ echo $(( $1 / 1024 / 1024 )); }
 
 echo "=========================================================="
@@ -150,7 +152,7 @@ if [ -n "${1:-}" ]; then
       FILE="$1" ;;
   esac
 else
-  for B in "$BASE_GH" "$BASE_LAN" "$BASE_WAN"; do
+  for B in "$BASE_GH" "$BASE_CDN" "$BASE_WAN" "$BASE_LAN" "$BASE_GH2"; do
     echo "   尝试 $B/$IMG_NAME"
     if dl "$B/$IMG_NAME" "$WORK/$IMG_NAME" && [ -s "$WORK/$IMG_NAME" ]; then FILE="$WORK/$IMG_NAME"; break; fi
     rm -f "$WORK/$IMG_NAME"
