@@ -74,11 +74,11 @@ esac
 
 # ---------------- 2/7 目标磁盘 ----------------
 step "2/7 目标磁盘（刷错盘 = 丢数据）"
-ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | grep -w '/rom' | head -1 | awk '{print $1}')
+ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | awk '$2=="/rom" || $2=="/" || $2=="/overlay" {print $1; exit}')
 [ -n "$ROOTPART" ] || ROOTPART=$(df -P / 2>/dev/null | tail -1 | awk '{print $1}' | sed 's|/dev/||')
 [ -n "$ROOTPART" ] || die "2/7" "识别不出系统盘（/rom 与 / 都指不到块设备）"
 case "$ROOTPART" in
-  loop*|ram*|zram*|overlay|rootfs) die "2/7" "系统盘解析成 $ROOTPART（内存/loop 启动），没法整盘重写" ;;
+  loop*|ram*|zram*|overlay|root|rootfs) die "2/7" "系统盘解析成 $ROOTPART（内存/loop/虚拟设备），没法整盘重写" ;;
 esac
 [ -e "/sys/class/block/$ROOTPART" ] || die "2/7" "/sys/class/block/$ROOTPART 不存在，识别不出系统盘"
 
