@@ -13,6 +13,9 @@
 # =====================================================================
 set -u
 
+# 首选：GitHub 仓 + 国内加速（速度快、不依赖我们家宽的线路质量）
+# 备选：NAS 内网 / 公网下载站（老链路，慢但自己人用只要有一个能连上就行）
+BASE_GH="https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
 BASE_LAN="http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
 BASE_WAN="http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
 IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
@@ -147,7 +150,7 @@ if [ -n "${1:-}" ]; then
       FILE="$1" ;;
   esac
 else
-  for B in "$BASE_LAN" "$BASE_WAN"; do
+  for B in "$BASE_GH" "$BASE_LAN" "$BASE_WAN"; do
     echo "   尝试 $B/$IMG_NAME"
     if dl "$B/$IMG_NAME" "$WORK/$IMG_NAME" && [ -s "$WORK/$IMG_NAME" ]; then FILE="$WORK/$IMG_NAME"; break; fi
     rm -f "$WORK/$IMG_NAME"
