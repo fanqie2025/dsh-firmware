@@ -4,7 +4,7 @@
 #
 #   sh x86-flash.sh                  # 全自动：下载镜像→七道校验→输入 y→强刷
 #   DRY=1 sh x86-flash.sh            # 只校验不刷（零写盘）
-#   YES=1 sh x86-flash.sh            # 连 y 都不用输（危险，慎用）
+#   YES=1 sh x86-flash.sh            # 连 y 都不用输（危险，慎用）；也认 sh x86-flash.sh YES=1
 #   sh x86-flash.sh <URL|本地文件>    # 刷指定镜像（必须给 EXPECT_SHA，否则拒绝）
 #   FORCE_ET=1   sh x86-flash.sh     # 忽略 EasyTier 在跑
 #   EXPECT_SHA=<64位> sh x86-flash.sh # 自定镜像的完整校验值
@@ -12,6 +12,24 @@
 # 七道关卡，任何一项不符 -> 打印「XX 中止」并 exit 1，一个字节都不写盘。
 # =====================================================================
 set -u
+
+# 兼容 `sh x86-flash.sh YES=1` 这种「环境变量当位置参数传」的写法。
+# 2026-12-11 实测坑：crontab 里写 `sh /tmp/f.sh YES=1`，YES 只是 $1，脚本读 ${YES:-0}
+# 读不到 -> 走到 read（cron 下 stdin=/dev/null 立刻 EOF）-> 一句话不刷就退出。
+# 现在 VAR=val 形式的参数一律当作环境变量吃掉，剩下的才留给「刷指定镜像」那个 $1。
+if [ "$#" -gt 0 ]; then
+  _keep=""
+  for _a in "$@"; do
+    case "$_a" in
+      [A-Za-z_]*=*) export "$_a" ;;
+      *) _keep="$_keep
+$_a" ;;
+    esac
+  done
+  set -f
+  set -- $_keep
+  set +f
+fi
 
 # 源顺序：GitHub 加速（快）→ jsDelivr（国内大多能连）→ 公网下载站（慢但国内一定连得上）→ NAS 内网 → ghproxy
 # 顾客那边连不上 GitHub 时会自动落到后面的源；每个源连不上 20 秒就换，不会卡死
@@ -74,11 +92,42 @@ esac
 
 # ---------------- 2/7 目标磁盘 ----------------
 step "2/7 目标磁盘（刷错盘 = 丢数据）"
-ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | awk '$2=="/rom" || $2=="/" || $2=="/overlay" {print $1; exit}')
-[ -n "$ROOTPART" ] || ROOTPART=$(df -P / 2>/dev/null | tail -1 | awk '{print $1}' | sed 's|/dev/||')
-[ -n "$ROOTPART" ] || die "2/7" "识别不出系统盘（/rom 与 / 都指不到块设备）"
+# 取 / 的块设备名。三条路依次兜底（任何一条拿到真名就停）：
+#   ① lsblk —— 最准，但 OpenWrt 的 busybox 常没编进去（返回空，别当"没系统盘"）
+#   ② /proc/mounts 的 / 来源 —— 常见是 /dev/root 这个内核别名
+#   ③ 别名 root/rootfs -> 用 mountinfo 的 major:minor 反查 /sys/dev/block/<maj:min>
+# 2026-12-11 实测：25.12.6 上 lsblk 不存在，②拿到 /dev/root，旧代码剥成 "root"
+# 后落进下面的黑名单，把 31.5G 的 ELSKY-32G 判成"内存/loop 虚拟设备"直接中止。
+ROOTPART=""
+if command -v lsblk >/dev/null 2>&1; then
+  ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | awk '$2=="/rom" || $2=="/" || $2=="/overlay" {print $1; exit}')
+fi
+if [ -z "$ROOTPART" ]; then
+  ROOTSRC=$(awk '$2=="/" {print $1; exit}' /proc/mounts 2>/dev/null)
+  ROOTPART="${ROOTSRC#/dev/}"
+fi
 case "$ROOTPART" in
-  loop*|ram*|zram*|overlay|root|rootfs) die "2/7" "系统盘解析成 $ROOTPART（内存/loop/虚拟设备），没法整盘重写" ;;
+  ""|root|rootfs)
+    MM=$(awk '$5=="/" {print $3; exit}' /proc/self/mountinfo 2>/dev/null)
+    if [ -n "${MM:-}" ]; then
+      REAL=$(readlink -f "/sys/dev/block/$MM" 2>/dev/null)
+      [ -n "$REAL" ] && ROOTPART=$(basename "$REAL")
+    fi
+    ;;
+esac
+case "$ROOTPART" in
+  ""|root|rootfs)
+    PU=$(sed -n 's/.*root=PARTUUID=\([^ ]*\).*/\1/p' /proc/cmdline 2>/dev/null)
+    if [ -n "${PU:-}" ] && command -v blkid >/dev/null 2>&1; then
+      DEV=$(blkid -t "PARTUUID=$PU" -o device 2>/dev/null | head -1)
+      [ -n "$DEV" ] && ROOTPART="${DEV#/dev/}"
+    fi
+    ;;
+esac
+[ -n "$ROOTPART" ] || die "2/7" "识别不出系统盘（/、/rom 都指不到块设备）"
+case "$ROOTPART" in
+  root|rootfs) die "2/7" "系统盘还是别名 $ROOTPART，反查不到真实分区（/proc/self/mountinfo 与 root= 参数都没给出块设备）" ;;
+  loop*|ram*|zram*|overlay) die "2/7" "系统盘解析成 $ROOTPART（内存/loop/虚拟设备），没法整盘重写" ;;
 esac
 [ -e "/sys/class/block/$ROOTPART" ] || die "2/7" "/sys/class/block/$ROOTPART 不存在，识别不出系统盘"
 
@@ -250,6 +299,11 @@ fi
 if [ "${YES:-0}" = "1" ]; then
   echo "   YES=1，直接开刷"
 else
+  # 计划任务 / 后台跑（stdin 不是终端）时必须显式 YES=1，否则 read 立刻 EOF，
+  # 表现成"跑了但什么都没干"。这里直接说清楚，不再静默取消。
+  if [ ! -t 0 ]; then
+    die "7/7" "没有交互终端也没有 YES=1（计划任务里要写 YES=1 sh $0）—— 未写盘"
+  fi
   printf "   校验全部通过，输入 y 开始刷机："
   read -r ANS
   case "${ANS:-}" in
