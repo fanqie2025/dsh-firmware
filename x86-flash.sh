@@ -50,7 +50,7 @@ SENTINEL="__END_x86flash_v2__"
 ok()  { echo "   [OK]   $*"; }
 die() { echo; echo "XX 中止（$1）：$2"; echo; exit 1; }
 step(){ echo; echo "== $* =="; }
-dl()  { if command -v wget >/dev/null 2>&1; then wget -q -T 20 -t 1 -O "$2" "$1"; else uclient-fetch -q -T 20 -O "$2" "$1"; fi; }
+dl()  { if command -v wget >/dev/null 2>&1; then wget -q -T 20 -O "$2" "$1"; else uclient-fetch -q -T 20 -O "$2" "$1"; fi; }
 bytes(){ echo $(( $1 / 1024 / 1024 )); }
 
 echo "=========================================================="
