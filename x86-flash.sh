@@ -348,23 +348,41 @@ else
   esac
 fi
 
+# 日志放 /tmp（tmpfs）：x86 整盘重写时 /root 在正被覆盖的旧盘上。
+# 用子 shell 包一层，把 sysupgrade 的退出码写到 UP_RC，3 秒后判断是否提前失败。
+UP_LOG="/tmp/x86-sysupgrade.log"
+UP_RC="/tmp/x86-sysupgrade.rc"
+: >"$UP_LOG" 2>/dev/null || die "7/7" "写不了升级日志 $UP_LOG —— 未刷写"
+rm -f "$UP_RC" 2>/dev/null
+WRAP='/sbin/sysupgrade -n -F "$1"; echo "$?" >"$2"'
 if command -v setsid >/dev/null 2>&1; then
-  setsid /sbin/sysupgrade -n -F "$FILE" >"$WORK/up.log" 2>&1 </dev/null &
+  setsid sh -c "$WRAP" x86-sysupgrade "$FILE" "$UP_RC" >"$UP_LOG" 2>&1 </dev/null &
 else
-  nohup /sbin/sysupgrade -n -F "$FILE" >"$WORK/up.log" 2>&1 </dev/null &
+  nohup sh -c "$WRAP" x86-sysupgrade "$FILE" "$UP_RC" >"$UP_LOG" 2>&1 </dev/null &
 fi
 
 sleep 3
 echo
-echo "已提交刷写，日志：$WORK/up.log"
+if [ -s "$UP_RC" ]; then
+  URC=$(cat "$UP_RC" 2>/dev/null)
+  case "$URC" in ''|*[!0-9]*) URC=1 ;; esac
+  if [ "$URC" -ne 0 ]; then
+    echo "XX sysupgrade 提前失败（rc=$URC），未提交升级。日志：$UP_LOG"
+    tail -n 20 "$UP_LOG" 2>/dev/null
+    exit 1
+  fi
+  echo "sysupgrade 已提交（rc=0），等待升级程序重启；日志：$UP_LOG"
+else
+  echo "sysupgrade 3 秒内未返回退出码（可能仍在后台运行），看日志：$UP_LOG"
+fi
 echo "SSH 随时会断（正常，别重连硬试），等 1-2 分钟后到 ${NEWIP:-新地址} 看面板。"
 echo
+echo "重启前可看进度（成功后 /tmp 日志随重启消失）："
+echo "  tail -n 20 $UP_LOG"
 echo "重启后逐项验收："
 echo "  cat /etc/openwrt_release | head -3      # 应为 OpenWrt 24.10.8"
 echo "  uci get network.lan.ipaddr              # ${NEWIP:-192.168.x.1}"
 echo "  df -h /overlay                          # 应已扩容到整盘"
 echo "  ls /etc/init.d | grep -E 'uhttpd|ttyd'  # 面板+终端在"
-echo "  sha256sum $WORK/up.log >/dev/null 2>&1 || true"
-echo "  cat $WORK/up.log 2>/dev/null | tail -5  # 刷写日志（若还在）"
 
 # __END_x86flash_v2__

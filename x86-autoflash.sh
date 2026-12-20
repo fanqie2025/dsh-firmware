@@ -21,7 +21,7 @@ IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
 IMG_SHA="ece66555ef9571a13bfb1f979ae9d3528d3af58996f1db5f1875d76bbe5afb75"
 IMG_SIZE=16317782
 FLASH_NAME="x86-flash.sh"
-FLASH_SHA="abbdf6e54520e7d34a720c91a1090e8e4b3c7a6382f7cf20cf016f59ebd68e28"
+FLASH_SHA="d85d07755fef8ad14b406ea81336ef4281f23f1be69634301e74642adff10c20"
 FLASH_SENTINEL="__END_x86flash_v2__"
 
 WORK="${X86_WORK:-/root}"
@@ -374,8 +374,8 @@ main() {
     SUBMITTED=1
     rm -f "$LOCK"
     ln -s "submitted" "$LOCK" 2>/dev/null
-    log "刷写已提交（x86-flash.sh 返回 0）；锁保留到重启，避免 cron 重入"
-    log "刷写日志：/root/up.log；设备即将重启，SSH 会断开"
+    log "x86-flash.sh 返回 0（已确认提交，或 sysupgrade 3 秒内未返回）；锁保留到重启，避免 cron 重入"
+    log "刷写日志：/tmp/x86-sysupgrade.log；设备即将重启，SSH 会断开"
     exit 0
   fi
   log "x86-flash.sh 未提交刷写（rc=$_rc），已释放锁；修正后下一轮可重试"

@@ -51,10 +51,12 @@ EasyTier 正在跑时脚本会按原规则中止；确认要强刷才用 `FORCE_
 计划任务（必须删掉旧的 `/tmp/.f.lock` 那条，避免两套脚本并发）：
 
 ```
-* * * * * sh /root/x86-autoflash.sh >>/root/x86-autoflash.log 2>&1
+* * * * * sh /root/x86-autoflash.sh >>/tmp/x86-autoflash.log 2>&1
 ```
 
-脚本特性：单实例锁 `/tmp/x86-autoflash.lock`（失败自动释放；提交刷写后写成 `submitted` 保留到重启，防止 cron 重入）；镜像已有且校验通过时跳过测速下载；最优源最终下载失败会按测速名次回退；所有源失败返回非 0，下一轮可重试。
+升级日志固定写到 `/tmp/x86-sysupgrade.log`（计划任务日志也请放 `/tmp`）：x86 刷机是整盘重写，`/root` 在正被覆盖的旧盘上，边写盘边落日志有污染新镜像的风险。`x86-flash.sh` 拉起 `sysupgrade` 后等 3 秒读取其退出码：提前非 0 退出就报错并返回非 0，自动脚本会释放锁；返回 0 或 3 秒内还没返回才放行并写 `submitted` 锁。`/tmp` 日志在成功重启后会消失，失败未重启时可用 `tail -n 20 /tmp/x86-sysupgrade.log` 查看。
+
+脚本特性：单实例锁 `/tmp/x86-autoflash.lock`（失败自动释放；提交刷写后写成 `submitted` 保留到重启，防止 cron 重入）；镜像已有且校验通过时跳过测速下载；最优源最终下载失败会按测速名次回退；所有源失败返回非 0，下一轮可重试。已在跑旧版计划任务的机器，需把 crontab 里的 `>>/root/x86-autoflash.log` 改成 `>>/tmp/x86-autoflash.log`。
 
 ## 注意
 
