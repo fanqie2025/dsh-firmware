@@ -77,8 +77,25 @@ echo "   ID=${DISTRIB_ID:-?}  RELEASE=${DISTRIB_RELEASE:-?}  ARCH=${DISTRIB_ARCH
 
 case "${DISTRIB_ID:-}" in
   OpenWrt|ImmortalWrt|iStoreOS|LEDE) ok "发行版 ${DISTRIB_ID} 属于 OpenWrt 系" ;;
-  "") die "1/7" "/etc/openwrt_release 里没有 DISTRIB_ID" ;;
-  *)  die "1/7" "发行版是 ${DISTRIB_ID}，不在 OpenWrt 系（OpenWrt/ImmortalWrt/iStoreOS/LEDE），sysupgrade 行为不可信" ;;
+  "")
+    die "1/7" "/etc/openwrt_release 里没有 DISTRIB_ID" ;;
+  *)
+    # 定制/魔改固件常把 DISTRIB_ID 写成版本号或乱值（2026-12-17 实测 Kiddin'
+    # 23.05.0-rc3 写的是 DISTRIB_ID='1004'），但 /etc/os-release 仍如实标着
+    # NAME="OpenWrt" / ID="openwrt" / OPENWRT_BOARD=x86/64 —— 那就是 OpenWrt 系。
+    # 判据取 os-release，不取可能被魔改的 DISTRIB_ID。
+    if [ -r /etc/os-release ]; then
+      . /etc/os-release 2>/dev/null
+      case "${NAME:-} ${ID:-} ${ID_LIKE:-}" in
+        *OpenWrt*|*openwrt*|*LEDE*|*lede*|*ImmortalWrt*|*iStoreOS*)
+          ok "DISTRIB_ID=${DISTRIB_ID} 是魔改值，但 os-release 判定为 ${NAME:-?}（${ID:-?}）属 OpenWrt 系" ;;
+        *)
+          die "1/7" "发行版是 ${DISTRIB_ID}，且 os-release 也不认（${NAME:-?} / ${ID:-?}），sysupgrade 行为不可信" ;;
+      esac
+    else
+      die "1/7" "发行版是 ${DISTRIB_ID}，不在 OpenWrt 系（OpenWrt/ImmortalWrt/iStoreOS/LEDE），且没有 /etc/os-release 可复核，sysupgrade 行为不可信"
+    fi
+    ;;
 esac
 
 case "${DISTRIB_TARGET:-none}" in
@@ -125,6 +142,25 @@ case "$ROOTPART" in
     ;;
 esac
 [ -n "$ROOTPART" ] || die "2/7" "识别不出系统盘（/、/rom 都指不到块设备）"
+# loop 兜底：x86 squashfs 机器上 /overlay 是 f2fs 挂 /dev/loop0，loop0 只是
+# "根分区的一个视图"，真正的盘在 /sys/block/loopN/loop/backing_file
+# （2026-12-17 实测本机 backing_file=/sda2，注意没有 /dev 前缀）。
+# 直接把 loop* 判成虚拟设备会把正常的 x86 机器误杀（判据先验证）。
+case "$ROOTPART" in
+  loop*)
+    BK=""
+    for L in $(ls /sys/block/loop*/loop/backing_file 2>/dev/null); do
+      CAND=$(cat "$L" 2>/dev/null)
+      [ -n "$CAND" ] && BK="${CAND#/dev/}" && break
+    done
+    if [ -n "${BK:-}" ] && [ -e "/sys/class/block/$BK" ]; then
+      ROOTPART="$BK"
+      ok "系统经 loop 视图定位到真实分区 /dev/$ROOTPART"
+    else
+      die "2/7" "系统盘是 loop 视图但找不到 backing_file 指向的真实分区"
+    fi
+    ;;
+esac
 case "$ROOTPART" in
   root|rootfs) die "2/7" "系统盘还是别名 $ROOTPART，反查不到真实分区（/proc/self/mountinfo 与 root= 参数都没给出块设备）" ;;
   loop*|ram*|zram*|overlay) die "2/7" "系统盘解析成 $ROOTPART（内存/loop/虚拟设备），没法整盘重写" ;;

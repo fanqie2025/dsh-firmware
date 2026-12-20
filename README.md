@@ -29,6 +29,33 @@ sysupgrade -n -F /tmp/fw.img
 
 或使用本仓 x86-flash.sh（七道关卡：系统/目标盘/SecureBoot/EasyTier/镜像校验/容量/确认）。
 
+## 全自动刷机（测速选源）
+
+`x86-autoflash.sh` 是生产用的自动入口：对每个下载源实测 2 秒真实镜像，选吞吐最高的源；下载完整镜像并校验字节数 + sha256；再下载 `x86-flash.sh` 并校验固定 sha256、哨兵和内置镜像常量；最后带 `YES=1` 调七道关卡，全部通过才 `sysupgrade -n -F`。
+
+设备上执行（会整盘重写，不保留配置）：
+
+```
+wget -q -T 20 -O /root/x86-autoflash.sh "http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1/x86-autoflash.sh"
+sh /root/x86-autoflash.sh
+```
+
+只校验不刷：
+
+```
+DRY=1 sh /root/x86-autoflash.sh
+```
+
+EasyTier 正在跑时脚本会按原规则中止；确认要强刷才用 `FORCE_ET=1 sh /root/x86-autoflash.sh`。
+
+计划任务（必须删掉旧的 `/tmp/.f.lock` 那条，避免两套脚本并发）：
+
+```
+* * * * * sh /root/x86-autoflash.sh >>/root/x86-autoflash.log 2>&1
+```
+
+脚本特性：单实例锁 `/tmp/x86-autoflash.lock`（失败自动释放；提交刷写后写成 `submitted` 保留到重启，防止 cron 重入）；镜像已有且校验通过时跳过测速下载；最优源最终下载失败会按测速名次回退；所有源失败返回非 0，下一轮可重试。
+
 ## 注意
 
 - 会**整盘重写**，原配置与数据全部丢失，刷前先备份 `/etc/config`。
