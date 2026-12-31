@@ -32,9 +32,14 @@ IMG_FILE="$WORK/$IMG_NAME"
 PROBE_SEC=2
 MIN_PROBE_BYTES=65536
 DL_TIMEOUT=600
+GOOD_SCORE=512000
+SLOW_GRACE_CS=1500
+MIN_SPEED_BPS=51200
 
 # 名字|基础地址（基础地址后面拼 /文件名）
 CANDIDATES='dl8892|http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1
+vps|http://107.150.5.52:50808/dl/x86
+vpscf|https://dinghai.52113148.xyz/dl/x86
 ghfast|https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master
 jsdelivr|https://cdn.jsdelivr.net/gh/fanqie2025/dsh-firmware@master
 ghproxy|https://ghproxy.net/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master
@@ -76,24 +81,41 @@ on_signal() {
   exit 130
 }
 
-# 带总时限的下载；没有 timeout 命令时退回 wget/uclient-fetch 自带的读超时
+# 带总时限 + 慢速看门的下载：后台起 wget/uclient-fetch，每秒看进度；
+# 过了 SLOW_GRACE_CS（15s）平均速度还不到 MIN_SPEED_BPS（50 KB/s）就杀掉换下一个源，
+# 免得选中慢源后一直等到 DL_TIMEOUT（600s）；超过 max 秒也杀掉。
 fetch_file() {
   url="$1"; out="$2"; max="$3"; rt="$4"
+  rm -f "$out"
   if command -v wget >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-      timeout "$max" wget -q -T "$rt" -O "$out" "$url"
-    else
-      wget -q -T "$rt" -O "$out" "$url"
-    fi
+    wget -q -T "$rt" -O "$out" "$url" &
   elif command -v uclient-fetch >/dev/null 2>&1; then
-    if command -v timeout >/dev/null 2>&1; then
-      timeout "$max" uclient-fetch -q -T "$rt" -O "$out" "$url"
-    else
-      uclient-fetch -q -T "$rt" -O "$out" "$url"
-    fi
+    uclient-fetch -q -T "$rt" -O "$out" "$url" &
   else
     return 1
   fi
+  _pid=$!
+  _start=$(now_cs)
+  while kill -0 "$_pid" 2>/dev/null; do
+    sleep 1
+    kill -0 "$_pid" 2>/dev/null || break
+    _el=$(( $(now_cs) - _start ))
+    _sz=$(file_size "$out")
+    case "${_sz:-}" in ''|*[!0-9]*) _sz=0 ;; esac
+    if [ "$_el" -ge "$SLOW_GRACE_CS" ] && [ $(( _sz * 100 )) -lt $(( _el * MIN_SPEED_BPS )) ]; then
+      log "  速度过慢（$((_el / 100))s 只下到 $((_sz / 1024)) KB），放弃当前源换下一个"
+      kill "$_pid" 2>/dev/null
+      wait "$_pid" 2>/dev/null
+      return 1
+    fi
+    if [ "$_el" -ge $(( max * 100 )) ]; then
+      log "  下载超时（${max}s）"
+      kill "$_pid" 2>/dev/null
+      wait "$_pid" 2>/dev/null
+      return 1
+    fi
+  done
+  wait "$_pid"
 }
 
 # 测速取样：限时下载真实镜像，超时被杀后 wget 会留下已写入的 .part
@@ -168,10 +190,18 @@ probe_one() {
 
 probe_sources() {
   : > "$RUN/probe.log"
-  log "测速：每个源最多取样 ${PROBE_SEC}s，串行测避免互相抢带宽"
+  log "测速：每个源最多取样 ${PROBE_SEC}s，串行测避免互相抢带宽；有源到 $((GOOD_SCORE / 1024)) KB/s 就不再测后面的"
   while IFS='|' read -r _name _base; do
     [ -n "$_name" ] || continue
     probe_one "$_name" "$_base"
+    _f="$RUN/scores/$_name"
+    if [ -f "$_f" ]; then
+      IFS='|' read -r _sc _nm _bs < "$_f"
+      if [ "${_sc:-0}" -ge "$GOOD_SCORE" ]; then
+        log "测速达标：$_name（约 $((_sc / 1024)) KB/s），跳过后面的源"
+        break
+      fi
+    fi
   done <<EOF
 $CANDIDATES
 EOF
