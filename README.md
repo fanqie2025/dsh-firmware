@@ -48,11 +48,16 @@ DRY=1 sh /root/x86-autoflash.sh
 
 EasyTier 正在跑时脚本会按原规则中止；确认要强刷才用 `FORCE_ET=1 sh /root/x86-autoflash.sh`。
 
-计划任务（必须删掉旧的 `/tmp/.f.lock` 那条，避免两套脚本并发）：
+计划任务（必须删掉旧的 `/tmp/.f.lock` 那条，避免两套脚本并发）。推荐用下面这一行「多源自取 + 校验」：按顺序试 下载站 HTTP → Gitee → ghfast → jsDelivr → ghproxy → GitHub，第一个 sha256 对上的就用，全部失败就等下一分钟重试：
 
 ```
-* * * * * sh /root/x86-autoflash.sh >>/tmp/x86-autoflash.log 2>&1
+* * * * * for u in "http://dl.88v.us.ci:8892/\%E5\%9B\%BA\%E4\%BB\%B6\%E5\%BA\%93/14-x86\%E8\%BD\%AF\%E8\%B7\%AF\%E7\%94\%B1/x86-autoflash.sh" "https://gitee.com/a721976657/dsh-firmware/raw/master/x86-autoflash.sh" "https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master/x86-autoflash.sh" "https://cdn.jsdelivr.net/gh/fanqie2025/dsh-firmware@master/x86-autoflash.sh" "https://ghproxy.net/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master/x86-autoflash.sh" "https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master/x86-autoflash.sh"; do echo "[$(date)] try $u" >>/tmp/x86-autoflash.log; wget -q -T 15 -O /tmp/x86-autoflash.new "$u" 2>>/tmp/x86-autoflash.log; [ "$(sha256sum /tmp/x86-autoflash.new 2>/dev/null | awk '{print $1}')" = "af529b3cb41261b9a8b4df5464703dc6312470870f9dc7beb740c9c35782845e" ] && break; rm -f /tmp/x86-autoflash.new; done; [ -s /tmp/x86-autoflash.new ] && mv -f /tmp/x86-autoflash.new /tmp/x86-autoflash.sh && sh /tmp/x86-autoflash.sh >>/tmp/x86-autoflash.log 2>&1
 ```
+
+- crontab 里 `%` 必须写成 `\%`（crond 会把没转义的 `%` 当换行截断命令），上面这行已经转义好，直接贴进 `crontab -e`。
+- 2026-12-31 实测：顾客网络 HTTPS 被劫持时（jsDelivr / raw.githubusercontent 报 `Server hostname does not match SSL certificate`），只写两个 HTTPS 源的旧计划任务会每分钟静默失败、`/tmp/x86-autoflash.sh` 永远不生成；下载站 HTTP（`dl.88v.us.ci:8892`）能下，所以把 HTTP 源放第一个，并靠 sha256 校验挡住坏文件/劫持页。
+- 改过 `x86-autoflash.sh` 要同步更新这行里的 sha256 和上面文件表。
+- 脚本已经放到设备上时，也可以用短的一行：`* * * * * sh /root/x86-autoflash.sh >>/tmp/x86-autoflash.log 2>&1`
 
 升级日志固定写到 `/tmp/x86-sysupgrade.log`（计划任务日志也请放 `/tmp`）：x86 刷机是整盘重写，`/root` 在正被覆盖的旧盘上，边写盘边落日志有污染新镜像的风险。`x86-flash.sh` 拉起 `sysupgrade` 后等 3 秒读取其退出码：提前非 0 退出就报错并返回非 0，自动脚本会释放锁；返回 0 或 3 秒内还没返回才放行并写 `submitted` 锁。`/tmp` 日志在成功重启后会消失，失败未重启时可用 `tail -n 20 /tmp/x86-sysupgrade.log` 查看。
 
