@@ -124,6 +124,18 @@ fi
 if [ -z "$ROOTPART" ]; then
   ROOTSRC=$(awk '$2=="/" {print $1; exit}' /proc/mounts 2>/dev/null)
   ROOTPART="${ROOTSRC#/dev/}"
+  # 2027-01-02 实测：我们的 24.10.8 x86 镜像没编 lsblk，/ 的源是 overlayfs:/overlay
+  # （不是 /dev/xxx），拿去查 /sys/class/block 必失败 -> 改取 /overlay 的源（/dev/loop0），
+  # 交给下面的 loop 兜底反查 backing_file 对应的真实分区
+  case "$ROOTSRC" in
+    /dev/*) ;;
+    *)
+      OVSRC=$(awk '$2=="/overlay" {print $1; exit}' /proc/mounts 2>/dev/null)
+      case "$OVSRC" in
+        /dev/*) ROOTPART="${OVSRC#/dev/}" ;;
+      esac
+      ;;
+  esac
 fi
 case "$ROOTPART" in
   ""|root|rootfs)
@@ -153,7 +165,7 @@ case "$ROOTPART" in
     BK=""
     for L in $(ls /sys/block/loop*/loop/backing_file 2>/dev/null); do
       CAND=$(cat "$L" 2>/dev/null)
-      [ -n "$CAND" ] && BK="${CAND#/dev/}" && break
+      [ -n "$CAND" ] && BK="${CAND#/dev/}" && BK="${BK#/}" && break
     done
     if [ -n "${BK:-}" ] && [ -e "/sys/class/block/$BK" ]; then
       ROOTPART="$BK"
@@ -310,9 +322,18 @@ echo "   /dev/$PD 容量 $((CAPB / 1024 / 1024))MB   需写入约 $((DEC / 1024 
   die "6/7" "盘容量不够 —— 需要至少 $(((DEC + 67108864) / 1024 / 1024))MB，实际 $((CAPB / 1024 / 1024))MB"
 FREE=$(df -P "$WORK" 2>/dev/null | tail -1 | awk '{print $4}')
 case "${FREE:-x}" in ''|*[!0-9]*) die "6/7" "读不到 $WORK 可用空间" ;; esac
-NEED=$(( (SIZE / 1024) + 32768 ))
-echo "   $WORK 可用 $((FREE / 1024))MB，需要 $((NEED / 1024))MB"
+# 2027-01-02 实测：跑到这里镜像已经躺在 $WORK 里（5/7 下载或本来就是本地文件），
+# sysupgrade 会把镜像复制到 /tmp（tmpfs）再刷，所以 $WORK 只需留余量；
+# 原口径按 SIZE 再算一遍等于把镜像算两次，104MB 小 overlay 的机器恰好差一点挂掉
+NEED=32768
+echo "   $WORK 可用 $((FREE / 1024))MB，需要 $((NEED / 1024))MB（镜像已在 $WORK）"
 [ "$FREE" -ge "$NEED" ] || die "6/7" "工作目录空间不够 —— 需要 $((NEED / 1024))MB，实际 $((FREE / 1024))MB"
+TMPD="${TMPDIR:-/tmp}"
+TMPFREE=$(df -P "$TMPD" 2>/dev/null | tail -1 | awk '{print $4}')
+case "${TMPFREE:-x}" in ''|*[!0-9]*) die "6/7" "读不到 $TMPD 可用空间" ;; esac
+TMPNEED=$(( (SIZE / 1024) + 16384 ))
+echo "   $TMPD 可用 $((TMPFREE / 1024))MB，需要 $((TMPNEED / 1024))MB（sysupgrade 会复制镜像到这里）"
+[ "$TMPFREE" -ge "$TMPNEED" ] || die "6/7" "$TMPD 空间不够放镜像副本 —— 需要 $((TMPNEED / 1024))MB，实际 $((TMPFREE / 1024))MB"
 ok "容量与空间都够"
 
 # ---------------- 7/7 确认 + 刷 ----------------
