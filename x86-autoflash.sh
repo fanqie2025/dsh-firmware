@@ -17,11 +17,11 @@
 # =====================================================================
 set -u
 
-IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
-IMG_SHA="ece66555ef9571a13bfb1f979ae9d3528d3af58996f1db5f1875d76bbe5afb75"
-IMG_SIZE=16317782
+IMG_NAME="dinghai-generic-15.0.0-x86qemu-combined-efi.img.gz"
+IMG_SHA="c158209e46761d324a6d2e357bc44a3cda19d7b98f264c04de0df1112c4f6247"
+IMG_SIZE=42498739
 FLASH_NAME="x86-flash.sh"
-FLASH_SHA="874c5b50dd3f0a8d12780bcfda2390231c147a38ee64554786abd3648c49f874"
+FLASH_SHA="451a29feba4fc1fb70b1fcdf06c72f8eaec30d7c9ccd6cdc5b9688974f633324"
 FLASH_SENTINEL="__END_x86flash_v2__"
 
 WORK="${X86_WORK:-/root}"
@@ -37,20 +37,29 @@ SLOW_GRACE_CS=1500
 MIN_SPEED_BPS=51200
 
 # 名字|基础地址（基础地址后面拼 /文件名）
+# 2027-01-02：海外 VPS（107.150.5.52:50808 / dinghai.52113148.xyz）已不再放 x86 文件，移出候选；
+# 新增 gitee raw 与下载站 HTTPS(8889)。42MB 镜像超了 jsDelivr 的 20MB 上限（对小脚本仍可用，保留）。
 CANDIDATES='dl8892|http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1
-vps|http://107.150.5.52:50808/dl/x86
-vpscf|https://dinghai.52113148.xyz/dl/x86
+dl8889|https://dl.88v.us.ci:8889/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1
+gitee|https://gitee.com/a721976657/dsh-firmware/raw/master
 ghfast|https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master
 jsdelivr|https://cdn.jsdelivr.net/gh/fanqie2025/dsh-firmware@master
 ghproxy|https://ghproxy.net/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master
 github|https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master
-dl8889|https://dl.88v.us.ci:8889/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1
-naslan|http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1'
+naslan|http://192.168.77.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1'
 
 SUBMITTED=0
 BEST_SCORE=0
 BEST_NAME=""
 BEST_BASE=""
+
+# 2027-01-02 QEMU 客机实测：uclient-fetch 先连 IPv6，无 IPv6 出口时下载/测速必失败；加 -4 强制 IPv4
+W4=""
+if command -v wget >/dev/null 2>&1; then
+  wget -4 -q -T 2 -O /dev/null "http://127.0.0.1:1/" 2>&1 | grep -qiE 'unrecognized|invalid option' || W4="-4"
+elif command -v uclient-fetch >/dev/null 2>&1; then
+  uclient-fetch -4 -q -T 2 -O /dev/null "http://127.0.0.1:1/" 2>&1 | grep -qiE 'unrecognized|invalid option' || W4="-4"
+fi
 
 log() { echo "[autoflash $(date '+%H:%M:%S')] $*"; }
 
@@ -88,9 +97,9 @@ fetch_file() {
   url="$1"; out="$2"; max="$3"; rt="$4"
   rm -f "$out"
   if command -v wget >/dev/null 2>&1; then
-    wget -q -T "$rt" -O "$out" "$url" &
+    wget $W4 -q -T "$rt" -O "$out" "$url" &
   elif command -v uclient-fetch >/dev/null 2>&1; then
-    uclient-fetch -q -T "$rt" -O "$out" "$url" &
+    uclient-fetch $W4 -q -T "$rt" -O "$out" "$url" &
   else
     return 1
   fi
@@ -123,9 +132,9 @@ probe_fetch() {
   url="$1"; out="$2"
   if command -v wget >/dev/null 2>&1; then
     if command -v timeout >/dev/null 2>&1; then
-      timeout "$PROBE_SEC" wget -q -T "$PROBE_SEC" -O "$out" "$url"
+      timeout "$PROBE_SEC" wget $W4 -q -T "$PROBE_SEC" -O "$out" "$url"
     else
-      wget -q -T "$PROBE_SEC" -O "$out" "$url" &
+      wget $W4 -q -T "$PROBE_SEC" -O "$out" "$url" &
       _pid=$!
       sleep "$PROBE_SEC"
       kill "$_pid" 2>/dev/null
@@ -133,9 +142,9 @@ probe_fetch() {
     fi
   elif command -v uclient-fetch >/dev/null 2>&1; then
     if command -v timeout >/dev/null 2>&1; then
-      timeout "$PROBE_SEC" uclient-fetch -q -T "$PROBE_SEC" -O "$out" "$url"
+      timeout "$PROBE_SEC" uclient-fetch $W4 -q -T "$PROBE_SEC" -O "$out" "$url"
     else
-      uclient-fetch -q -T "$PROBE_SEC" -O "$out" "$url" &
+      uclient-fetch $W4 -q -T "$PROBE_SEC" -O "$out" "$url" &
       _pid=$!
       sleep "$PROBE_SEC"
       kill "$_pid" 2>/dev/null

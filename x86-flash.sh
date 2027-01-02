@@ -31,26 +31,36 @@ $_a" ;;
   set +f
 fi
 
-# 源顺序：GitHub 加速（快）→ jsDelivr（国内大多能连）→ 公网下载站（慢但国内一定连得上）→ NAS 内网 → ghproxy
+# 源顺序（2027-01-02 版：定海 ImmortalWrt 15.0.0 x86 面板镜像）：家宽下载站 HTTP(dl8892) → 下载站 HTTPS(8889) → Gitee → ghfast → jsDelivr → NAS 内网 → ghproxy
 # 顾客那边连不上 GitHub 时会自动落到后面的源；每个源连不上 20 秒就换，不会卡死
-BASE_GH="https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
+# 注：新镜像 42MB，jsDelivr 对 >20MB 的 GitHub 文件会 404，落到它们后面的源即可
+BASE_FLASH="https://ghfast.top/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
 BASE_CDN="https://cdn.jsdelivr.net/gh/fanqie2025/dsh-firmware@master"
 BASE_WAN="http://dl.88v.us.ci:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
-BASE_LAN="http://192.168.10.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_CDN9="https://dl.88v.us.ci:8889/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
+BASE_GITEE="https://gitee.com/a721976657/dsh-firmware/raw/master"
+BASE_LAN="http://192.168.77.111:8892/%E5%9B%BA%E4%BB%B6%E5%BA%93/14-x86%E8%BD%AF%E8%B7%AF%E7%94%B1"
 BASE_GH2="https://ghproxy.net/https://raw.githubusercontent.com/fanqie2025/dsh-firmware/master"
-IMG_NAME="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img.gz"
-IMG_NAME_RAW="openwrt-24.10.8-x86-64-192.168.8.1-zh-argon.img"
-SHA_GZ="ece66555ef9571a13bfb1f979ae9d3528d3af58996f1db5f1875d76bbe5afb75"
-SHA_RAW="111a61126347f9370430432164fd5e3668124938b2692b81126a7fa7878579e5"
-SIZE_GZ=16317782
-SIZE_RAW=126123520
+IMG_NAME="dinghai-generic-15.0.0-x86qemu-combined-efi.img.gz"
+IMG_NAME_RAW="dinghai-generic-15.0.0-x86qemu-combined-efi.img"
+SHA_GZ="c158209e46761d324a6d2e357bc44a3cda19d7b98f264c04de0df1112c4f6247"
+SHA_RAW="3de33e95406dff4c28e2cd60fc6620f068552f9e6cdf96ec6016390fb0528bc9"
+SIZE_GZ=42498739
+SIZE_RAW=348421632
 WORK="/root"
 SENTINEL="__END_x86flash_v2__"
 
 ok()  { echo "   [OK]   $*"; }
 die() { echo; echo "XX 中止（$1）：$2"; echo; exit 1; }
 step(){ echo; echo "== $* =="; }
-dl()  { if command -v wget >/dev/null 2>&1; then wget -q -T 20 -O "$2" "$1"; else uclient-fetch -q -T 20 -O "$2" "$1"; fi; }
+# 2027-01-02 QEMU 客机实测：uclient-fetch(wget) 遇到有 AAAA 记录的域名会先连 IPv6，没 IPv6 出口时
+# 报 "Failed to send request"/"SSL error ... reason(5)"（dl8892/8889、GitHub raw、jsDelivr、ghproxy 全中招）；
+# 加 -4 强制 IPv4 后 100% 成功。busybox wget 不认 -4，所以先探测再用。
+W4=""
+if command -v wget >/dev/null 2>&1; then
+  wget -4 -q -T 2 -O /dev/null "http://127.0.0.1:1/" 2>&1 | grep -qiE 'unrecognized|invalid option' || W4="-4"
+fi
+dl()  { if command -v wget >/dev/null 2>&1; then wget $W4 -q -T 20 -O "$2" "$1"; else uclient-fetch $W4 -q -T 20 -O "$2" "$1"; fi; }
 bytes(){ echo $(( $1 / 1024 / 1024 )); }
 
 echo "=========================================================="
@@ -124,7 +134,7 @@ fi
 if [ -z "$ROOTPART" ]; then
   ROOTSRC=$(awk '$2=="/" {print $1; exit}' /proc/mounts 2>/dev/null)
   ROOTPART="${ROOTSRC#/dev/}"
-  # 2027-01-02 实测：我们的 24.10.8 x86 镜像没编 lsblk，/ 的源是 overlayfs:/overlay
+  # 2027-01-02 实测：上一版 24.10.8 x86 镜像没编 lsblk，/ 的源是 overlayfs:/overlay
   # （不是 /dev/xxx），拿去查 /sys/class/block 必失败 -> 改取 /overlay 的源（/dev/loop0），
   # 交给下面的 loop 兜底反查 backing_file 对应的真实分区
   case "$ROOTSRC" in
@@ -251,13 +261,13 @@ if [ -n "${1:-}" ]; then
       FILE="$1" ;;
   esac
 else
-  for B in "$BASE_GH" "$BASE_CDN" "$BASE_WAN" "$BASE_LAN" "$BASE_GH2"; do
+  for B in "$BASE_WAN" "$BASE_CDN9" "$BASE_GITEE" "$BASE_FLASH" "$BASE_CDN" "$BASE_LAN" "$BASE_GH2"; do
     echo "   尝试 $B/$IMG_NAME"
     if dl "$B/$IMG_NAME" "$WORK/$IMG_NAME" && [ -s "$WORK/$IMG_NAME" ]; then FILE="$WORK/$IMG_NAME"; break; fi
     rm -f "$WORK/$IMG_NAME"
     echo "   这个源不行，换下一个"
   done
-  [ -n "$FILE" ] || die "5/7" "两个源都下不下来（网络不通或站上文件没了）"
+  [ -n "$FILE" ] || die "5/7" "所有源都下不下来（网络不通或站上文件没了）"
 fi
 
 BASE=$(basename "$FILE")
@@ -337,7 +347,8 @@ echo "   $TMPD 可用 $((TMPFREE / 1024))MB，需要 $((TMPNEED / 1024))MB（sys
 ok "容量与空间都够"
 
 # ---------------- 7/7 确认 + 刷 ----------------
-NEWIP=$(echo "$BASE" | grep -o '192\.168\.[0-9]\{1,3\}\.[0-9]\{1,3\}' | head -1)
+# 新镜像 LAN 固定 192.168.8.1（不能从源地址猜：NAS 内网源 192.168.77.111 会被误当成新地址）
+NEWIP="192.168.8.1"
 
 step "7/7 即将刷写"
 cat <<EOF
@@ -345,7 +356,8 @@ cat <<EOF
    目标盘: /dev/$PD  （${MODEL:-?}，整盘重写）
    当前  : ${DISTRIB_ID:-?} ${DISTRIB_RELEASE:-?}
    方式  : sysupgrade -n -F   （不保留配置）
-   刷完  : 自动重启，地址变成 ${NEWIP:-镜像默认地址}
+   刷完  : 自动重启，地址变成 ${NEWIP:-192.168.8.1}（全新 ImmortalWrt 面板版）
+   首次起: 会自动再重启一次，把 GPT 分区和 overlay 扩到整盘（约 1-2 分钟），期间别断电
    备份  : 未做（-n 不保留）；要留配置现在就 Ctrl-C，另开窗口跑 sysupgrade -b
 EOF
 
@@ -403,9 +415,10 @@ echo
 echo "重启前可看进度（成功后 /tmp 日志随重启消失）："
 echo "  tail -n 20 $UP_LOG"
 echo "重启后逐项验收："
-echo "  cat /etc/openwrt_release | head -3      # 应为 OpenWrt 24.10.8"
-echo "  uci get network.lan.ipaddr              # ${NEWIP:-192.168.x.1}"
-echo "  df -h /overlay                          # 应已扩容到整盘"
-echo "  ls /etc/init.d | grep -E 'uhttpd|ttyd'  # 面板+终端在"
+echo "  cat /etc/openwrt_release | head -3      # 应为 ImmortalWrt 24.10.6"
+echo "  uci get network.lan.ipaddr              # ${NEWIP:-192.168.8.1}"
+echo "  df -h /overlay                          # 首启重启后应已扩到整盘"
+echo "  ls /etc/init.d | grep -E 'uhttpd|ttyd'  # 面板+网页终端在"
+echo "  ip -4 addr | grep -E 'eth|br-lan'       # 前面口在 LAN、最后一个口是 WAN"
 
 # __END_x86flash_v2__
