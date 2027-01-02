@@ -117,7 +117,9 @@ step "2/7 目标磁盘（刷错盘 = 丢数据）"
 # 后落进下面的黑名单，把 31.5G 的 ELSKY-32G 判成"内存/loop 虚拟设备"直接中止。
 ROOTPART=""
 if command -v lsblk >/dev/null 2>&1; then
-  ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | awk '$2=="/rom" || $2=="/" || $2=="/overlay" {print $1; exit}')
+  # util-linux 的 lsblk 列名会带树线（├─sda2）：先剥掉行首非字母数字再比对，取到名再核 /sys/class/block 存在
+  ROOTPART=$(lsblk -o NAME,MOUNTPOINTS 2>/dev/null | awk '{n=$1; gsub(/^[^A-Za-z0-9]+/, "", n); if (n=="") next; if ($2=="/rom" || $2=="/" || $2=="/overlay") {print n; exit}}')
+  if [ -n "$ROOTPART" ] && [ ! -e "/sys/class/block/$ROOTPART" ]; then ROOTPART=""; fi
 fi
 if [ -z "$ROOTPART" ]; then
   ROOTSRC=$(awk '$2=="/" {print $1; exit}' /proc/mounts 2>/dev/null)
